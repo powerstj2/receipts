@@ -1,10 +1,11 @@
 // Offline support: keeps the app's own files on the phone. Never touches your receipts.
-const CACHE = 'receipts-v2';
+const CACHE = 'receipts-v3';
 const ASSETS = [
   './', 'index.html', 'app.js', 'seed.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js',
   'ocr/tesseract-core-lstm.wasm.js', 'ocr/eng.traineddata.gz',
+  'pdf/pdf.min.mjs', 'pdf/pdf.worker.min.mjs',
 ];
 self.addEventListener('install', (e) => {
   // cache: 'reload' skips the browser's own short-term cache, so an update always stores the newest files
@@ -18,7 +19,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  const isBig = req.url.includes('/ocr/');
+  const isBig = req.url.includes('/ocr/') || req.url.includes('/pdf/');
   e.respondWith(caches.open(CACHE).then(async (c) => {
     const hit = await c.match(req, { ignoreSearch: true });
     const net = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))

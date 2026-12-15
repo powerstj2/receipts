@@ -39,6 +39,14 @@ You already have a GitHub account from the fuel app.
 6. **Paid with** fills column I. It remembers your last choice (starts as "x").
 7. Tap **Save receipt**.
 
+## Online and emailed receipts
+
+- **Screenshot:** screenshot the order page (side button + volume up), then **Photos** in the app.
+- **PDF:** save the PDF to the Files app (in Mail: tap the attachment → Share → **Save to Files**;
+  on a website: **Download** or Share → **Save to Files**). Then tap **📄 PDF** in the app and pick it.
+  A digital PDF's own text is used, so date, store and total come out exactly; scanned PDFs are read like photos.
+  The first page(s) are saved as the receipt picture.
+
 ## Getting them into Excel
 
 1. Open the **To Excel** tab. It lists everything not yet in the spreadsheet, row by row.

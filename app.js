@@ -3,7 +3,7 @@
    No network calls except loading the app's own files from the site it is installed from. */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ---------------- tiny helpers ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -515,7 +515,7 @@ function fillPaid(chosen) {
   sel.value = chosen || '';
 }
 let ocrOriginal = null; // the full-size camera photo, kept while editing so the reader gets every detail
-async function openEdit(r, photoBlob, original) {
+async function openEdit(r, photoBlob, original, pdfText) {
   const isNew = !r;
   ocrOriginal = original || null;
   r = r || { id: uid(), date: todayStr(), paidWith: state.settings.lastPaid ?? 'x', lines: [{ type: '', company: '', comments: '' }] };
@@ -542,7 +542,7 @@ async function openEdit(r, photoBlob, original) {
   $('#edit-savephoto').hidden = !url;
   if (url) $('#edit-photo').src = url;
   show('edit');
-  if (photoBlob) runOcr(ocrOriginal || photoBlob);
+  if (photoBlob) runOcr(ocrOriginal || photoBlob, pdfText);
 }
 function readLines() {
   // copy what's on screen into state.editing.lines
@@ -637,18 +637,26 @@ async function readReceipt(worker, blob, keepGoing) {
   } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }).catch(() => {}); }
   return { p, texts };
 }
-async function runOcr(blob) {
+async function runOcr(blob, pdfText) {
   const st = $('#ocr-status');
   st.hidden = false; st.className = 'ocr-status'; st.textContent = 'Reading the receipt on your phone… (the first time takes longer)';
   try {
-    if (typeof Tesseract === 'undefined') throw new Error('Reader not loaded');
-    let phase = 'Reading the receipt';
-    const worker = await getOcrWorker((m) => {
-      if (m.status === 'recognizing text') st.textContent = `${phase}… ${Math.round(m.progress * 100)}%`;
-      else if (m.status) st.textContent = 'Getting ready to read… ' + (m.progress ? Math.round(m.progress * 100) + '%' : '');
-    });
     const editingId = state.editing && state.editing.id;
-    const res = await readReceipt(worker, blob, () => { phase = 'Taking a closer look'; return !!state.editing && state.editing.id === editingId; });
+    let res = null;
+    // A digital PDF already contains its text: use it as is (exact, nothing to guess). Scanned PDFs have none, so they're read like a photo.
+    if (pdfText) {
+      const p = parseReceipt(pdfText);
+      if (p.total != null || p.date) res = { p: { ...p, totalConf: Math.max(p.totalConf, p.totalConf >= 3 ? 4 : p.totalConf) }, texts: [pdfText] };
+    }
+    if (!res) {
+      if (typeof Tesseract === 'undefined') throw new Error('Reader not loaded');
+      let phase = 'Reading the receipt';
+      const worker = await getOcrWorker((m) => {
+        if (m.status === 'recognizing text') st.textContent = `${phase}… ${Math.round(m.progress * 100)}%`;
+        else if (m.status) st.textContent = 'Getting ready to read… ' + (m.progress ? Math.round(m.progress * 100) + '%' : '');
+      });
+      res = await readReceipt(worker, blob, () => { phase = 'Taking a closer look'; return !!state.editing && state.editing.id === editingId; });
+    }
     if (!res || !state.editing || state.editing.id !== editingId) return;
     const { p, texts } = res;
     state.editing.ocrText = texts.join('\n----\n');
@@ -742,6 +750,71 @@ async function onPhotoChosen(ev) {
   ev.target.value = '';
   if (!file) return;
   try { openEdit(null, await compressPhoto(file), file); } catch (e) { toast(e.message); }
+}
+
+/* ---------------- PDF receipts (pdf.js, on the phone) ---------------- */
+let pdfjsP = null;
+function loadPdfJs() {
+  if (!pdfjsP) pdfjsP = import(new URL('pdf/pdf.min.mjs', location.href).href).then((lib) => {
+    lib.GlobalWorkerOptions.workerSrc = new URL('pdf/pdf.worker.min.mjs', location.href).href;
+    return lib;
+  }).catch((e) => { pdfjsP = null; throw e; });
+  return pdfjsP;
+}
+/* The PDF's own text, rebuilt into lines the way it looks on the page (pieces on the same row joined left to right). */
+async function pdfPageLines(page) {
+  const tc = await page.getTextContent();
+  const rows = [];
+  for (const it of tc.items) {
+    if (!it.str || !it.str.trim()) continue;
+    const x = it.transform[4], y = it.transform[5], h = Math.abs(it.transform[3]) || 8;
+    let row = rows.find((r) => Math.abs(r.y - y) <= Math.max(2, h * 0.4));
+    if (!row) { row = { y, parts: [] }; rows.push(row); }
+    row.parts.push({ x, s: it.str });
+  }
+  return rows.sort((a, b) => b.y - a.y).map((r) => r.parts.sort((a, b) => a.x - b.x).map((p) => p.s.trim()).join(' '));
+}
+/* Pictures of the first pages stacked into one tall image: for the receipt photo, and for reading scanned PDFs. */
+async function pdfImage(doc, pages, width) {
+  const canvases = [];
+  for (let i = 1; i <= pages; i++) {
+    const page = await doc.getPage(i);
+    const v1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: width / v1.width });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    // 'print' draws straight through; the default waits for screen refreshes, which stop if the app goes to the background.
+    await page.render({ canvasContext: g, viewport: vp, intent: 'print' }).promise;
+    canvases.push(c);
+  }
+  const out = document.createElement('canvas');
+  out.width = Math.round(width); out.height = Math.min(16000, canvases.reduce((s, c) => s + c.height, 0));
+  const g = out.getContext('2d'); let y = 0;
+  for (const c of canvases) { g.drawImage(c, 0, y); y += c.height; }
+  return new Promise((res) => out.toBlob(res, 'image/jpeg', 0.85));
+}
+async function onPdfChosen(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  if (file.type.startsWith('image/')) return onPhotoChosen({ target: { files: [file], value: '' } });
+  toast('Opening the PDF…', 8000);
+  try {
+    const lib = await loadPdfJs();
+    const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+    const pages = Math.min(doc.numPages, 3); // receipts and order pages: the first 3 pages hold everything we need
+    let lines = [];
+    for (let i = 1; i <= pages; i++) lines = lines.concat(await pdfPageLines(await doc.getPage(i)));
+    const text = lines.filter((l) => !/^https?:|^\s*\d+\/\d+\s*$/i.test(l)).join('\n'); // drop browser print headers/footers
+    const photo = await pdfImage(doc, pages, 1200);
+    const forReader = /[A-Za-z]{3}/.test(text) ? null : await pdfImage(doc, pages, 2400);
+    doc.destroy();
+    $('#toast').hidden = true;
+    openEdit(null, photo, forReader, /[A-Za-z]{3}/.test(text) ? text : null);
+  } catch (e) {
+    console.error(e);
+    toast("Couldn't open that PDF (" + e.message + ').', 5000);
+  }
 }
 
 /* ---------------- To Excel ---------------- */
@@ -915,6 +988,7 @@ async function init() {
   $$('.tabbar button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
   $('#cam-input').addEventListener('change', onPhotoChosen);
   $('#lib-input').addEventListener('change', onPhotoChosen);
+  $('#pdf-input').addEventListener('change', onPdfChosen);
   $('#manual-btn').addEventListener('click', () => openEdit(null));
   $('#search').addEventListener('input', renderReceipts);
   const f = $('#edit-form');
