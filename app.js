@@ -3,7 +3,7 @@
    No network calls except loading the app's own files from the site it is installed from. */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.4.0';
 
 /* ---------------- tiny helpers ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -60,11 +60,21 @@ async function loadAll() {
   state.receipts = await getAll('receipts');
   const s = await getAll('settings');
   state.settings = Object.fromEntries(s.map((x) => [x.id, x.value]));
+  await renameAmex();
+}
+/* Column I used to say "x" for Amex. The sheet now has the card's name there (Payment Type), so change what was saved
+   earlier on this phone, or comes back from an older backup. */
+async function renameAmex() {
+  for (const r of state.receipts) if (r.paidWith === 'x') { r.paidWith = 'Amex'; await putOne('receipts', r); }
+  if (state.settings.lastPaid === 'x') await setSetting('lastPaid', 'Amex');
+  const l = state.settings.lists;
+  if (l && l.paidWith && l.paidWith.includes('x')) await setSetting('lists', { ...l, paidWith: [...new Set(l.paidWith.map((v) => (v === 'x' ? 'Amex' : v)))] });
 }
 async function setSetting(id, value) { state.settings[id] = value; await putOne('settings', { id, value }); }
+const abc = (a) => [...a].sort((x, y) => x.localeCompare(y, 'en', { sensitivity: 'base', numeric: true }));
 function lists() {
   const l = state.settings.lists || {};
-  return { types: l.types || SEED.types, companies: l.companies || SEED.companies, paidWith: l.paidWith || SEED.paidWith };
+  return { types: abc(l.types || SEED.types), companies: abc(l.companies || SEED.companies), paidWith: l.paidWith || SEED.paidWith };
 }
 async function addToList(kind, value) {
   const l = lists(); if (l[kind].some((x) => lc(x) === lc(value))) return;
@@ -97,7 +107,8 @@ function vendorDefaults(name) {
 }
 
 /* ---------------- spreadsheet rows ----------------
-   Itemize columns: A Date | B Vendor | C Type | D Company | E Amount | F Comments | G | H | I Amex Confirmed (paid with) */
+   Itemize columns: A Date | B Vendor | C Type | D Company | E Amount | F Comments | G | H Payment Confirmed | I Payment Type (paid with)
+   H is left blank: the user marks it once the payment has been checked. */
 function lineAmounts(r) {
   const ls = r.lines || [];
   if (ls.length <= 1) return [r.total];
@@ -117,7 +128,7 @@ function rowsToTSV(rows) {
 }
 function rowsToCSV(rows) {
   const q = (s) => { s = String(s ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['Date', 'Vendor', 'Type', 'Company', 'Amount', 'Comments', '', '', 'Amex Confirmed'];
+  const head = ['Date', 'Vendor', 'Type', 'Company', 'Amount', 'Comments', '', 'Payment Confirmed', 'Payment Type'];
   return [head, ...rows.map((x) => [usDate(x.date), x.vendor, x.type, x.company, x.amount.toFixed(2), x.comments, '', '', x.paid])]
     .map((r) => r.map(q).join(',')).join('\r\n');
 }
@@ -344,7 +355,7 @@ function parseReceipt(text) {
   }
 
   // --- card ---
-  if (/AMEX|AMERICAN\s*EXP/.test(U)) out.card = 'x';
+  if (/AMEX|AMERICAN\s*EXP/.test(U)) out.card = 'Amex';
   else if (/MASTER\s*CARD|MASTERCRD/.test(U)) out.card = 'MC'; // not a bare "MC": smudges read as that
   else if (/\bVISA\b/.test(U)) out.card = 'Visa';
   return out;
@@ -462,11 +473,11 @@ function receiptCard(r) {
       <div class="l2">${esc(niceDate(r.date))} · ${esc(sub)}</div>
       ${ls[0]?.comments && ls.length === 1 ? `<div class="l2">${esc(ls[0].comments)}</div>` : ''}</div>
     <div class="amt"><span class="${amt < 0 ? 'neg' : ''}">${money(amt)}</span>
-      <small class="${r.sentAt ? 'tag-sent' : 'tag-ready'}">${r.sentAt ? '✓ In sheet' : 'Not sent'}</small></div></div>`;
+      <small class="${r.sentAt ? 'tag-sent' : 'tag-ready'}">${r.sentAt ? '✓ Sent' : 'Not sent'}</small></div></div>`;
 }
 function renderReceipts() {
   const n = readyReceipts().length;
-  $('#ready-banner').innerHTML = n ? `<div class="banner" id="go-excel"><b>${n} receipt${n === 1 ? '' : 's'} not in the spreadsheet yet</b>Tap here, or the To Excel tab, to copy them into Excel.</div>` : '';
+  $('#ready-banner').innerHTML = n ? `<div class="banner" id="go-excel"><b>${n} receipt${n === 1 ? '' : 's'} not in the spreadsheet yet</b>Tap here, or the To Excel tab, to send them to Excel.</div>` : '';
   const go = $('#go-excel'); if (go) go.onclick = () => show('excel');
   const list = $('#receipt-list');
   if (!state.receipts.length) {
@@ -474,7 +485,7 @@ function renderReceipts() {
     list.innerHTML = `<div class="empty"><p><b>No receipts yet.</b></p><ol>
       <li>Tap <b>Snap a receipt</b> and take a photo.</li>
       <li>Check the date, vendor and total it read, pick the <b>Type</b> and <b>Company</b>, and tap <b>Save</b>.</li>
-      <li>When you're at Excel, open <b>To Excel</b>, tap <b>Copy rows</b> and paste them into the Itemize sheet.</li></ol></div>`;
+      <li>When you're ready, open <b>To Excel</b> and tap <b>Send to Excel</b>.</li></ol></div>`;
     return;
   }
   $('#search').hidden = false;
@@ -507,18 +518,17 @@ function fillSelect(sel, items, chosen, blankLabel, newLabel) {
     (newLabel ? `<option value="__new">${esc(newLabel)}</option>` : '');
   sel.value = chosen || '';
 }
-function paidLabel(v) { return v === 'x' ? 'x  (Amex)' : v; }
 function fillPaid(chosen) {
   const sel = $('#edit-form').paidWith; const items = lists().paidWith;
   const all = [...items]; if (chosen && !all.includes(chosen)) all.push(chosen);
-  sel.innerHTML = `<option value="">(leave blank)</option>` + all.map((x) => `<option value="${esc(x)}">${esc(paidLabel(x))}</option>`).join('');
+  sel.innerHTML = `<option value="">(leave blank)</option>` + all.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
   sel.value = chosen || '';
 }
 let ocrOriginal = null; // the full-size camera photo, kept while editing so the reader gets every detail
 async function openEdit(r, photoBlob, original, pdfText) {
   const isNew = !r;
   ocrOriginal = original || null;
-  r = r || { id: uid(), date: todayStr(), paidWith: state.settings.lastPaid ?? 'x', lines: [{ type: '', company: '', comments: '' }] };
+  r = r || { id: uid(), date: todayStr(), paidWith: state.settings.lastPaid ?? 'Amex', lines: [{ type: '', company: '', comments: '' }] };
   state.editing = { ...r, isNew, lines: (r.lines && r.lines.length ? r.lines : [{}]).map((l) => ({ ...l, _auto: {} })) };
   pendingPhoto = photoBlob || null;
   const f = $('#edit-form');
@@ -534,7 +544,7 @@ async function openEdit(r, photoBlob, original, pdfText) {
   $('#edit-delete').hidden = isNew;
   $('#edit-unsend').hidden = !r.sentAt;
   $('#sent-note').hidden = !r.sentAt;
-  if (r.sentAt) $('#sent-note').innerHTML = `✓ Copied to the spreadsheet on ${esc(niceDate(dayStr(r.sentAt)))}. Changes made here won't change Excel. Fix the row there too, or tap <b>Mark as not in spreadsheet yet</b> to copy it again.`;
+  if (r.sentAt) $('#sent-note').innerHTML = `✓ Sent to the spreadsheet on ${esc(niceDate(dayStr(r.sentAt)))}. Changes made here won't change Excel. Fix the row there too, or tap <b>Mark as not in spreadsheet yet</b> to send it again.`;
   $('#ocr-status').hidden = true;
   const url = photoBlob ? URL.createObjectURL(photoBlob) : await photoURL(r.photoId);
   $('#edit-photo-wrap').hidden = !url;
@@ -708,7 +718,7 @@ async function saveEdit(ev) {
     date: f.date.value, vendor, total: round2(Math.abs(total)), isReturn: f.isReturn.checked || total < 0,
     paidWith: f.paidWith.value,
     lines: e.lines.map((l) => ({ type: l.type, company: l.company, comments: (l.comments || '').trim(), ...(l.amount != null ? { amount: num(l.amount) } : {}) })),
-    photoId: e.photoId || null, ocrText: e.ocrText || null, sentAt: e.sentAt || null, batch: e.batch || null,
+    photoId: e.photoId || null, ocrText: e.ocrText || null, sentAt: e.sentAt || null, batch: e.batch || null, sendRev: e.sendRev || 0,
   };
   if (r.lines.length > 1) {
     if (r.lines.slice(1).some((l) => !(l.amount > 0))) return toast('Enter an amount for each extra part.');
@@ -727,7 +737,7 @@ async function saveEdit(ev) {
   const i = state.receipts.findIndex((x) => x.id === r.id);
   if (i >= 0) state.receipts[i] = r; else state.receipts.push(r);
   state.editing = null;
-  toast(e.isNew ? 'Saved. It will be in the next copy to Excel.' : 'Saved');
+  toast(e.isNew ? 'Saved. It will be in the next send to Excel.' : 'Saved');
   show('receipts');
 }
 async function deleteEdit() {
@@ -741,9 +751,10 @@ async function deleteEdit() {
 async function unsendEdit() {
   const e = state.editing; if (!e) return;
   const r = state.receipts.find((x) => x.id === e.id); if (!r) return;
-  if (!confirm('Move this receipt back to "not in spreadsheet yet", so it is copied again next time? Only do this if its row is not in Excel (or you deleted it there).')) return;
-  r.sentAt = null; r.batch = null; await putOne('receipts', r);
-  state.editing = null; toast('Will be copied next time'); show('receipts');
+  if (!confirm('Move this receipt back to "not in spreadsheet yet", so it is added again next time? Only do this if its row is not in Excel (or you deleted it there).')) return;
+  // A new sendRev tells the PC helper this is on purpose, so it adds the receipt again instead of skipping it.
+  r.sentAt = null; r.batch = null; r.sendRev = (r.sendRev || 0) + 1; await putOne('receipts', r);
+  state.editing = null; toast('Will be sent next time'); show('receipts');
 }
 async function onPhotoChosen(ev) {
   const file = ev.target.files && ev.target.files[0];
@@ -826,9 +837,38 @@ async function copyText(text) {
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
   ta.remove(); return ok;
 }
+/* The file the PC helper picks up from the OneDrive "Receipts Inbox" folder. Each receipt carries its ID, so the
+   helper can tell when one was already added. */
+function excelFile(rs) {
+  const d = new Date();
+  const data = { app: 'powers-receipts', kind: 'itemize-rows', version: 1, sent: d.toISOString(),
+    receipts: rs.map((r) => ({ id: r.id, rev: r.sendRev || 0, rows: rowsFor(r) })) };
+  const name = `Receipts for Excel ${todayStr()} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
+  return new File([JSON.stringify(data, null, 1)], name, { type: 'application/json' });
+}
+async function markSent(ids) {
+  const now = Date.now(); const batch = 'b' + now;
+  for (const id of ids) {
+    const r = state.receipts.find((x) => x.id === id);
+    if (r && !r.sentAt) { r.sentAt = now; r.batch = batch; await putOne('receipts', r); }
+  }
+  state.copied = null;
+}
+async function sendToExcel() {
+  const rs = readyReceipts(); if (!rs.length) return;
+  const file = excelFile(rs);
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch (e) {
+      // Closing the share sheet without saving: leave everything in the waiting list.
+      return toast(e.name === 'AbortError' ? 'Not sent. The receipts are still waiting here.' : "Couldn't open the share menu: " + e.message, 4000);
+    }
+  } else await shareFiles([file]); // on a computer: an ordinary download
+  await markSent(rs.map((r) => r.id));
+  toast('Sent. Your PC will add ' + (rs.length === 1 ? 'it' : 'them') + ' to Itemize.', 4000); renderExcel(); updateBadge();
+}
 function rowsTable(rows) {
   const tot = round2(rows.reduce((s, x) => s + x.amount, 0));
-  return `<div class="tablewrap"><table class="rows"><thead><tr><th>Date</th><th>Vendor</th><th>Type</th><th>Company</th><th class="n">Amount</th><th>Comments</th><th>I</th></tr></thead><tbody>` +
+  return `<div class="tablewrap"><table class="rows"><thead><tr><th>Date</th><th>Vendor</th><th>Type</th><th>Company</th><th class="n">Amount</th><th>Comments</th><th>Payment Type</th></tr></thead><tbody>` +
     rows.map((x) => `<tr><td>${esc(usDate(x.date))}</td><td>${esc(x.vendor)}</td><td>${esc(x.type)}</td><td>${esc(x.company)}</td><td class="n ${x.amount < 0 ? 'neg' : ''}">${x.amount.toFixed(2)}</td><td>${esc(x.comments)}</td><td>${esc(x.paid)}</td></tr>`).join('') +
     `</tbody><tfoot><tr><td colspan="4">Total</td><td class="n">${tot.toFixed(2)}</td><td colspan="2"></td></tr></tfoot></table></div>`;
 }
@@ -850,25 +890,29 @@ function renderExcel() {
     html += `<div class="card"><h2>Ready for your spreadsheet</h2>
       <p class="muted">${ready.length} receipt${ready.length === 1 ? '' : 's'}, ${rows.length} row${rows.length === 1 ? '' : 's'} for the <b>Itemize</b> sheet.</p>
       ${rowsTable(rows)}
-      <div class="btn-row"><button class="btn primary big" id="copy-rows" type="button">📋 Copy rows for Excel</button></div>
+      <div class="btn-row"><button class="btn primary big" id="send-excel" type="button">📤 Send to Excel</button></div>
+      <p class="muted small">Save the file to the <b>Receipts Inbox</b> folder in OneDrive. Your PC adds the rows to Itemize the next time it's on and the spreadsheet is closed.</p>
+      <details ${c ? 'open' : ''}><summary>Copy and paste instead</summary>
+      <div class="btn-row"><button class="btn" id="copy-rows" type="button">📋 Copy rows for Excel</button></div>
       ${c ? `<div class="copied"><b>✅ Copied ${c.rows} row${c.rows === 1 ? '' : 's'}.</b><ol class="steps">
         <li>Open <b>Powers Real Estate Expenses - 2026</b> → <b>Itemize</b> sheet.</li>
         <li>Click the cell in <b>column A</b> of the first empty row at the bottom.</li>
         <li>Paste (Ctrl+V on the PC, or tap the cell → Paste on the phone).</li>
         <li>Check the rows look right, then come back here:</li></ol>
         <div class="btn-row"><button class="btn good" id="mark-done" type="button">✔ Done, they're in the spreadsheet</button></div></div>` : `
-      <p class="muted small">Copies the rows in the same column order as your sheet (Date, Vendor, Type, Company, Amount, Comments, then column I). You then paste them into Excel.</p>`}
+      <p class="muted small">Copies the rows in the same column order as your sheet (Date, Vendor, Type, Company, Amount, Comments, then Payment Type in column I). You then paste them into Excel.</p>`}
+      </details>
       <details><summary>Other options</summary>
         <div class="btn-row"><button class="btn" id="share-csv" type="button">📄 Share as a CSV file</button>
         <button class="btn" id="ready-photos" type="button">🖼️ Save these photos</button></div>
         <p class="muted small">The CSV file opens in Excel too: copy its rows from there. "Save these photos" lets you put the receipt pictures in Files or OneDrive (for example your Powers Real Estate folder), named by date, vendor and amount.</p>
       </details></div>`;
   } else {
-    html += `<div class="card"><h2>Nothing waiting</h2><p class="muted">Every saved receipt has been copied to the spreadsheet. New receipts show up here until you copy them.</p></div>`;
+    html += `<div class="card"><h2>Nothing waiting</h2><p class="muted">Every saved receipt has been sent to the spreadsheet. New receipts show up here until you send them.</p></div>`;
   }
   const bs = batches().slice(0, 15);
   if (bs.length) {
-    html += `<div class="card"><h2>Already copied to the spreadsheet</h2>` + bs.map((b, i) => {
+    html += `<div class="card"><h2>Already sent to the spreadsheet</h2>` + bs.map((b, i) => {
       const tot = round2(b.rs.flatMap(rowsFor).reduce((s, x) => s + x.amount, 0));
       return `<div class="hist"><div><b>${esc(niceDate(dayStr(b.at)))}</b><br><span class="muted small">${b.rs.length} receipt${b.rs.length === 1 ? '' : 's'} · ${money(tot)}</span></div>
         <div class="btn-row" style="margin:0"><button class="btn" data-bcopy="${i}" type="button">Copy again</button><button class="btn" data-bphoto="${i}" type="button">Photos</button><button class="btn" data-bundo="${i}" type="button">Undo</button></div></div>`;
@@ -876,6 +920,7 @@ function renderExcel() {
   }
   el.innerHTML = html;
   const on = (id, fn) => { const b = $('#' + id); if (b) b.addEventListener('click', fn); };
+  on('send-excel', sendToExcel);
   on('copy-rows', async () => {
     const rs = readyReceipts(); const rws = rs.flatMap(rowsFor);
     if (!(await copyText(rowsToTSV(rws)))) return toast("Couldn't copy. Try 'Share as a CSV file' instead.", 4000);
@@ -884,12 +929,8 @@ function renderExcel() {
   });
   on('mark-done', async () => {
     const c = state.copied; if (!c) return;
-    const now = Date.now(); const batch = 'b' + now;
-    for (const id of c.ids) {
-      const r = state.receipts.find((x) => x.id === id);
-      if (r && !r.sentAt) { r.sentAt = now; r.batch = batch; await putOne('receipts', r); }
-    }
-    state.copied = null; toast(`Marked ${c.ids.length} receipt${c.ids.length === 1 ? '' : 's'} as in the spreadsheet`); renderExcel(); updateBadge();
+    await markSent(c.ids);
+    toast(`Marked ${c.ids.length} receipt${c.ids.length === 1 ? '' : 's'} as in the spreadsheet`); renderExcel(); updateBadge();
   });
   on('share-csv', async () => {
     const rs = readyReceipts();

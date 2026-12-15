@@ -70,7 +70,7 @@
         <div id="lines"></div>
         <button type="button" class="btn small-btn" id="add-line">➕ Split across another company or type</button>
 
-        <label>Paid with (column I)
+        <label>Paid with (Payment Type, column I)
           <select name="paidWith"></select>
         </label>
 
@@ -98,10 +98,10 @@
     <section id="view-settings" class="view" hidden>
       <div class="card">
         <h2>Your lists</h2>
-        <p class="muted">One per line. These are the choices for Type, Company and Paid with. They started from your spreadsheet. Keep the spelling the same as in Excel so the Expense Summary groups them together.</p>
+        <p class="muted">One per line. Type and Company are put in alphabetical order for you. These are the choices for Type, Company and Paid with. They started from your spreadsheet. Keep the spelling the same as in Excel so the Expense Summary groups them together.</p>
         <label class="lbl">Types (column C)<textarea id="list-types" rows="6"></textarea></label>
         <label class="lbl">Companies (column D)<textarea id="list-companies" rows="6"></textarea></label>
-        <label class="lbl">Paid with (column I)<textarea id="list-paidWith" rows="4"></textarea></label>
+        <label class="lbl">Paid with (Payment Type, column I)<textarea id="list-paidWith" rows="4"></textarea></label>
         <div class="btn-row">
           <button class="btn primary" id="save-lists" type="button">Save lists</button>
           <button class="btn" id="reset-lists" type="button">Start over from spreadsheet lists</button>

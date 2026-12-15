@@ -36,7 +36,8 @@ You already have a GitHub account from the fuel app.
 4. One receipt for several properties? Tap **Split across another company or type** and enter the
    amount for each extra part. The first part gets whatever is left.
 5. Returns: tick **Return or refund** and it goes in as a negative amount.
-6. **Paid with** fills column I. It remembers your last choice (starts as "x").
+6. **Paid with** fills **Payment Type** (column I). It remembers your last choice (starts as Amex).
+   **Payment Confirmed** (column H) is left blank for you to mark.
 7. Tap **Save receipt**.
 
 ## Online and emailed receipts
@@ -50,14 +51,16 @@ You already have a GitHub account from the fuel app.
 ## Getting them into Excel
 
 1. Open the **To Excel** tab. It lists everything not yet in the spreadsheet, row by row.
-2. Tap **Copy rows for Excel**.
-3. In Excel (PC or phone), open the **Itemize** sheet, click **column A in the first empty row**
-   at the bottom, and **paste**. The rows fill Date, Vendor, Type, Company, Amount, Comments and column I.
-4. Back in the app, tap **Done, they're in the spreadsheet**.
+2. Tap **Send to Excel** → **Save to Files** → **OneDrive** → **Receipts Inbox** → **Save**.
+3. The PC helper adds the rows to **Itemize** within about a minute, when the PC is on and the spreadsheet is closed.
 
-If pasting on the phone doesn't split into columns, use **Other options → Share as a CSV file**,
-or do the paste on your PC (copy on the phone, then paste on the PC, for example via
-**Other options → Share as a CSV file → save to OneDrive**).
+If you picked the wrong place to save, use **Undo** on the To Excel tab and send again.
+
+### Copy and paste instead
+
+1. In **To Excel**, open **Copy and paste instead** and tap **Copy rows for Excel**.
+2. In Excel, click **column A in the first empty row** at the bottom of **Itemize** and **paste**.
+3. Back in the app, tap **Done, they're in the spreadsheet**.
 
 **Receipt photos:** in **To Excel → Other options → Save these photos**, or **Save photo** on a single
 receipt, to put them in Files or OneDrive (named like `2026-12-09 Lowes 94.11.jpg`).

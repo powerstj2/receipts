@@ -2,11 +2,11 @@
    You can change the Type, Company and Paid-with lists in the app under Settings. */
 'use strict';
 const SEED = {
-  // Most-used first. Shown at the top of the Type list.
+  // The app shows the Type and Company lists in alphabetical order.
   types: ["Misc", "Entertainment", "Fuel", "Meals", "Repairs", "Travel", "Landscaping", "Vacation", "Diesel", "Medical", "Software", "Tools", "Donation", "Gifts", "Flooring", "Plumbing", "Hunting", "Painting", "Boat", "Electrical", "Meeting", "Deck", "Shower", "Brewing", "Trim", "Appliance", "Lighting", "Fishing", "HVAC", "Doors", "Cabinets", "Garage Shelves", "Dock Lights", "Master Bath", "Bailey", "Fireplace", "Clean Out", "Driveway", "Drywall", "Showers", "Termite", "Dumpster", "Tile", "Golf", "Food", "Railing", "Supplies", "Home Warranty", "Shower Valve", "Sewer", "Structural", "Bath", "Counters", "Dog", "Front Door", "AC Repair", "Tax", "Radon", "Clothing", "Closets", "Carwash", "Insulation", "Shower Glass", "Handrail", "Pest", "Kitchen", "Sprinkler"],
   companies: ["Hillary", "PRE", "Cedar Crest", "TJP Consult", "Flagstone", "Imperial Point", "Morning Meadow", "Pebble Creek", "Edgewood", "Peine", "Bedford", "Nantua", "Strayhorn", "Graystone", "Rhine", "TJ", "Thicket", "Country Hill"],
-  // Column I. "x" = Amex (that's what most rows have).
-  paidWith: ["x", "MC", "Visa", "Check", "HSA", "Cash", "Venmo", "Miles", "Gift Card", "ACH", "Bill Pay"],
+  // Column I, Payment Type.
+  paidWith: ["Amex", "MC", "Visa", "Check", "HSA", "Cash", "Venmo", "Miles", "Gift Card", "ACH", "Bill Pay"],
   // [vendor, usual Type, usual Company, times used in the sheet]
   vendors: [
 ["Lowes","Misc","Cedar Crest",205],
