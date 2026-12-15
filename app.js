@@ -3,7 +3,7 @@
    No network calls except loading the app's own files from the site it is installed from. */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* ---------------- tiny helpers ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -198,10 +198,18 @@ async function prepForOcr(blob, crop, adaptive) {
   return c;
 }
 
-/* Store names as printed on receipts -> the spelling used in your spreadsheet. */
+/* Store names as printed on receipts -> the spelling used in your spreadsheet.
+   STORE_SIGNS come first: they also recognize a store from its address block, slogan or website when the logo
+   (which the reader can't read) is the only place the name appears, or the print garbles it ("LOUE'S"). */
+const STORE_SIGNS = [
+  [/L[O0][WUV]{1,2}E'?S\s*H[O0]ME|H[O0]ME\s*C[EF]NT[EF]RS|L[O0][WUV]{1,2}ES\s*[.,]?\s*C[O0U][MN]|L[O0][WUV]{1,2}ES\s*R[EF][WVN]|\bL[O0][WU]{1,2}E'?S\b/, 'Lowes'],
+  [/HOME\s*DEPOT|HOMEDEPOT|HOW\s*DOERS|MORE\s*DONE|MOREDONE/, 'Home Depot'],
+  [/WAL[-\s]?MART|SUPERCENT(ER|RE)/, 'Walmart'],
+  [/MENARDS?\b|SAVE\s*BIG\s*MONEY/, 'Menards'],
+];
 const VENDOR_ALIASES = [
-  [/LOWE'?S\b|LOWES HOME/, 'Lowes'], [/HOME\s*DEPOT/, 'Home Depot'], [/MENARDS?\b/, 'Menards'], [/CIRCLE\s*K\b/, 'Circle K'],
-  [/QUIK\s*TRIP|\bQT\s*#?\s*\d/, 'QT'], [/MC\s*DONALD/, 'McDonalds'], [/AMAZON/, 'Amazon'], [/WAL[-\s]?MART/, 'Walmart'],
+  [/CIRCLE\s*K\b/, 'Circle K'],
+  [/QUIK\s*TRIP|\bQT\s*#?\s*\d/, 'QT'], [/MC\s*DONALD/, 'McDonalds'], [/AMAZON/, 'Amazon'],
   [/SAM'?S\s*CLUB/, 'Sams'], [/WALGREEN/, 'Walgreens'], [/CASEY'?S/, "Casey's"], [/SHERWIN/, 'Sherwin Williams'],
   [/DIERBERG/, 'Dierbergs'], [/HY[-\s]?VEE/, 'HyVee'], [/STARBUCKS/, 'Starbucks'], [/FAST\s*LANE/, 'Fastlane'],
   [/LOVE'?S\s*(TRAVEL|COUNTRY|#)/, 'Loves'], [/CULVER'?S/, 'Culvers'], [/DAIRY\s*QUEEN/, 'DQ'], [/STEAK\s*N?\s*'?\s*SHAKE/, 'Steak & Shake'],
@@ -211,13 +219,18 @@ const VENDOR_ALIASES = [
   [/JIMMY\s*JOHN/, 'Jimmy Johns'], [/\bKFC\b|KENTUCKY FRIED/, 'KFC'], [/\bUSPS\b|POSTAL SERVICE/, 'USPS'], [/FLOOR\s*(&|AND)\s*D[EÉ]COR/, 'Floor Décor'],
   [/PETSMART/, 'PetsMart'], [/MOTO\s*MART/, 'Motomart'], [/BEST\s*BUY/, 'Best Buy'], [/COSTCO/, 'Costco'], [/SCHNUCK/, 'Schnucks'],
   [/ACE\s*HARDWARE/, 'Ace Hardware'], [/TRACTOR\s*SUPPLY/, 'Tractor Supply'], [/TEXAS\s*ROADHOUSE/, 'Texas Roadhouse'],
-  [/JERSEY\s*MIKE/, 'Jersey Mikes'], [/HAMPTON\s*INN/, 'Hampton Inn'], [/MARRIOTT/, 'Marriott'], [/\bSHELL\b/, 'Shell'], [/WALGREENS/, 'Walgreens'],
+  [/JERSEY\s*MIKE/, 'Jersey Mikes'], [/HAMPTON\s*INN/, 'Hampton Inn'], [/MARRIOTT/, 'Marriott'], [/\bSHELL\b/, 'Shell'],
 ];
 const MONTHS = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
 const titleCase = (s) => s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/'S\b/g, "'s");
+// "TOTAL" as faded print often reads: TOIAL, IOTAL, 1OIAL, 10TRL, ToT AL...
+const TOTAL_WORD = /(?:^|[^A-Z0-9])(?:T\s?[O0Q]\s?T\s?[AR]\s?L|[1IJT][O0Q][1IJT][AR][L1I]|TOTL)(?![A-Z])/;
+const SUB_WORD = /SU[B8]|SL\W?\d?T[O0]|[B8][LT1I]?[O0][T1I]?AL/; // SUBTOTAL, also misread as SL3TOIAL, qBloTAL...
 
+/* Returns what it found, plus how sure it is: totalConf (6 = subtotal + tax adds up, 4-5 = on a TOTAL line,
+   3 = on a card/payment line, 1 = just the biggest number) and vendorSure. */
 function parseReceipt(text) {
-  const out = {};
+  const out = { totalConf: 0, vendorSure: false };
   // Slashed zeros (Ø) are often read as O, @ or Ø inside numbers.
   const zeroFix = (line) => line.split(/(\s+)/).map((tok) => (/\d/.test(tok) && /^[\dOoØ@$.,:\/\-#]+$/.test(tok) ? tok.replace(/[OoØ@]/g, '0') : tok)).join('');
   const lines = text.replace(/\r/g, '').split('\n').map((s) => zeroFix(s.replace(/\s+/g, ' ').trim())).filter(Boolean);
@@ -226,6 +239,8 @@ function parseReceipt(text) {
   const today = todayStr();
 
   // --- date ---
+  // Skip dates that aren't the purchase date: original-sale dates on returns, return-policy deadlines, expirations.
+  const Ud = UL.filter((l) => !/ORIG|EXPIRE|POLICY|RETURN\s*BY|VALID|\bEXP\b|BIRTH|DOB/.test(l)).join('\n');
   const dates = [];
   const validDate = (y, m, d) => {
     y = +y; m = +m; d = +d; if (y < 100) y += 2000;
@@ -241,13 +256,13 @@ function parseReceipt(text) {
   };
   let m;
   const r1 = /(?:^|[^\d])(\d{1,2}) ?[\/\-.] ?(\d{1,2}) ?[\/\-.] ?(2\d{3}|\d{2}(?!\d))/g;
-  while ((m = r1.exec(U))) tryDate(m[3], m[1], m[2], m.index);
+  while ((m = r1.exec(Ud))) tryDate(m[3], m[1], m[2], m.index);
   const r2 = /\b(20\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})\b/g;
-  while ((m = r2.exec(U))) tryDate(m[1], m[2], m[3], m.index);
+  while ((m = r2.exec(Ud))) tryDate(m[1], m[2], m[3], m.index);
   const r3 = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s*(\d{1,2}),?\s*(\d{4}|\d{2})\b/g;
-  while ((m = r3.exec(U))) tryDate(m[3], MONTHS[m[1]], m[2], m.index);
+  while ((m = r3.exec(Ud))) tryDate(m[3], MONTHS[m[1]], m[2], m.index);
   const r4 = /\b(\d{1,2})[\s\-]?(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*[\s\-,]*(\d{4}|\d{2})\b/g;
-  while ((m = r4.exec(U))) tryDate(m[3], MONTHS[m[2]], m[1], m.index);
+  while ((m = r4.exec(Ud))) tryDate(m[3], MONTHS[m[2]], m[1], m.index);
   if (dates.length) {
     dates.sort((a, b) => a[0] - b[0]);
     const votes = new Map(); for (const [, s] of dates) votes.set(s, (votes.get(s) || 0) + 1);
@@ -255,14 +270,13 @@ function parseReceipt(text) {
   }
 
   // --- total ---
-  // Each amount gets a score from the words on its line: "TOTAL DUE" beats "TOTAL" beats a card/payment line.
   const amtRe = /(-\s*)?\$?\s*(\d{1,3}(?:,\d{3})+|\d{1,6})[.,](\d{2})(?!\d)(\s*-)?/g;
   const amountsIn = (l) => { const a = []; let x; amtRe.lastIndex = 0; while ((x = amtRe.exec(l))) a.push({ n: +(x[2].replace(/,/g, '') + '.' + x[3]), neg: !!(x[1] || x[4]) }); return a; };
   const score = (l) => {
-    if (/SUB\s*-?\s*TOTAL|SUBTOTAL|TAX\s*TOTAL|TOTAL\s*(TAX|SAV|DISC|ITEM|QTY|NUMBER|UNITS|POINTS)|YOU\s*SAVED|SAVINGS|CHANGE\s*DUE|\bCHANGE\b|CASH\s*BACK|\bTIP\b|GRATUITY/.test(l)) return 0;
-    if (/GRAND\s*TOTAL|TOTAL\s*DUE|BALANCE\s*DUE|AMOUNT\s*DUE|AMT\s*DUE|TOTAL\s*AMOUNT|TOTAL\s*SALE|ORDER\s*TOTAL|INVOICE\s*TOTAL|TOTAL\s*CHARGED?|TOTAL\s*PAID|REFUND\s*TOTAL/.test(l)) return 5;
-    if (/\bTOTAL\b|\bTOTAL:|TOTAL\s*\$|\bTOTL\b|\bT0TAL\b/.test(l)) return 4;
-    if (/VISA|MASTER\s*CARD|\bMC\b|AMEX|AMERICAN\s*EXP|DISCOVER|DEBIT|CREDIT|CHARGE|TENDER|\bPAID\b|PAYMENT|\bSALE\b|\bAMOUNT\b|\bAMT\b|\bREFUND\b/.test(l)) return 3;
+    if (SUB_WORD.test(l) || /TAX|T[FA]X:|YOU\s*SAVED|SAVING|DISCOUNT|CHANGE|CASH\s*BACK|\bTIP\b|GRATUITY|\bITEMS?\b|\bQTY\b|POINTS/.test(l)) return 0;
+    if (/GRAND\s*TOTAL|TOTAL\s*DUE|BALANCE\s*DUE|AMOUNT\s*DUE|AMT\s*DUE|TOTAL\s*AMOUNT|TOTAL\s*SALE|ORDER\s*TOTAL|INVOICE\s*TOTAL|TOTAL\s*CHARGED?|TOTAL\s*PAID|TOTAL\s*PURCHASE|TOTAL\s*RETURN|REFUND\s*TOTAL/.test(l)) return 5;
+    if (/\bTOTAL\b/.test(l) || TOTAL_WORD.test(l)) return 4;
+    if (/VISA|MASTER\s*CARD|\bMC\b|AMEX|AMERICAN\s*EXP|DISCOVER|DEBIT|CREDIT|CHARGE|TENDER|\bTEND\b|\bPAID\b|PAYMENT|\bSALE\b|\bAMOUNT\b|\bAMT\b|\bREFUND\b|USD/.test(l)) return 3;
     return 0;
   };
   const cands = [];
@@ -272,10 +286,13 @@ function parseReceipt(text) {
     if (!a.length && UL[i + 1] && !/[A-Z]{3,}/.test(UL[i + 1])) a = amountsIn(UL[i + 1]); // label on one line, amount on the next
     for (const x of a) if (x.n > 0 && x.n < 1000000) cands.push({ ...x, sc, i });
   });
+  const allAmts = UL.flatMap(amountsIn).filter((x) => x.n > 0 && x.n < 1000000);
+  const seen = (n) => allAmts.filter((x) => Math.abs(x.n - n) < 0.005).length;
   if (cands.length) {
     const top = Math.max(...cands.map((c) => c.sc));
-    const best = cands.filter((c) => c.sc === top).sort((a, b) => b.n - a.n)[0];
-    out.total = best.n; if (best.neg) out.isReturn = true;
+    // Among the best-labeled amounts, the one printed most often (total, card charge...), then the biggest.
+    const best = cands.filter((c) => c.sc === top).sort((a, b) => seen(b.n) - seen(a.n) || b.n - a.n)[0];
+    out.total = best.n; out.totalConf = top + (seen(best.n) > 1 ? 1 : 0); if (best.neg) out.isReturn = true;
     // Restaurants: if a tip was added and a charged amount equals total + tip, that's what was paid.
     const tipLine = UL.find((l) => /\bTIP\b|GRATUITY/.test(l) && !/SUGGEST|GUIDE|%/.test(l));
     const tip = tipLine ? (amountsIn(tipLine)[0] || {}).n : null;
@@ -283,30 +300,84 @@ function parseReceipt(text) {
       const withTip = cands.find((c) => Math.abs(c.n - (out.total + tip)) < 0.015);
       if (withTip) out.total = withTip.n;
     }
-  } else {
-    const all = UL.flatMap(amountsIn).filter((x) => x.n > 0 && x.n < 100000);
-    if (all.length) out.total = Math.max(...all.map((x) => x.n));
+  } else if (allAmts.length) {
+    out.total = Math.max(...allAmts.map((x) => x.n)); out.totalConf = 1;
   }
+  // Subtotal + tax = total is the surest sign.
+  const subLine = UL.find((l) => SUB_WORD.test(l) && amountsIn(l).length);
+  const taxLine = UL.find((l) => /TAX|T[FA]X:/.test(l) && !SUB_WORD.test(l) && !/EXEMPT/.test(l) && amountsIn(l).length);
+  if (subLine && taxLine) {
+    const sub = amountsIn(subLine).pop().n, tax = amountsIn(taxLine).pop().n;
+    const hit = allAmts.find((x) => Math.abs(x.n - (sub + tax)) < 0.011);
+    if (hit && !(out.totalConf >= 4 && out.total > hit.n)) { out.total = hit.n; out.totalConf = 6; }
+  }
+  // A total smaller than one of the items can't be right (a digit was probably lost): mark it doubtful so the reader looks again.
+  // (Item lines are the ones with a long product number. Skipped when the total was printed, and read, the same way twice.)
+  const itemMax = Math.max(0, ...UL.filter((l) => /\d{5,}/.test(l) && !score(l) && !SUB_WORD.test(l) && !/TAX|SAV|DISC|CHANGE|CASH|POINT|%|REWARD|AUTH|REF|TRANS|AID/.test(l))
+    .flatMap(amountsIn).filter((x) => !x.neg && x.n < 100000).map((x) => x.n));
+  if (out.total != null && out.total < itemMax - 0.01 && out.totalConf < 5) out.totalConf = Math.min(out.totalConf, 2);
+  // Same for a total below the subtotal.
+  const subAmt = subLine ? amountsIn(subLine).pop().n : null;
+  if (out.total != null && subAmt != null && out.total < subAmt - 0.01 && out.totalConf < 5) out.totalConf = Math.min(out.totalConf, 2);
   if (/\bRETURN|REFUND\b/.test(U) && /(-\s*\$?\s*\d+[.,]\d{2}|\d[.,]\d{2}\s*-)/.test(U)) out.isReturn = true;
 
   // --- vendor ---
-  for (const [re, name] of VENDOR_ALIASES) if (re.test(U)) { out.vendor = name; break; }
+  for (const [re, name] of [...STORE_SIGNS, ...VENDOR_ALIASES]) if (re.test(U)) { out.vendor = name; out.vendorSure = true; break; }
   if (!out.vendor) {
-    // Any vendor you've used before, if its name appears near the top of the receipt.
+    // Any other vendor you've used before, if its name appears near the top of the receipt.
     const top = UL.slice(0, 12).join(' ').replace(/[^A-Z0-9]/g, '');
-    const known = vendorNames().filter((v) => v.replace(/[^A-Za-z0-9]/g, '').length >= 4);
+    const taken = new Set([...STORE_SIGNS, ...VENDOR_ALIASES].map((x) => lc(x[1])));
+    const known = vendorNames().filter((v) => !taken.has(lc(v)) && v.replace(/[^A-Za-z0-9]/g, '').length >= 5);
     out.vendor = known.find((v) => top.includes(v.toUpperCase().replace(/[^A-Z0-9]/g, '')));
+    if (out.vendor) out.vendorSure = true;
   }
   if (!out.vendor) {
-    const first = lines.slice(0, 5).find((l) => /[A-Za-z]{3,}/.test(l) && !/WELCOME|RECEIPT|THANK|CUSTOMER|COPY|STORE\s*#|^\d|\d{1,2}[\/\-]\d{1,2}/i.test(l));
+    // Unknown store: the first line near the top that looks like words (not smudges). Leave blank rather than guess from noise.
+    const looksLikeName = (l) => {
+      const words = l.replace(/[^A-Za-z&' ]/g, ' ').split(/\s+/).filter(Boolean);
+      const letters = words.join('').length;
+      return letters >= 5 && words.filter((w) => w.length >= 3).length * 2 >= words.length && letters / l.replace(/\s/g, '').length >= 0.75 &&
+        !/WELCOME|RECEIPT|THANK|CUSTOMER|COPY|STORE\s*#|FEEDBACK|SURVEY/i.test(l);
+    };
+    const first = lines.slice(0, 6).find(looksLikeName);
     if (first) out.vendor = titleCase(first.replace(/[^A-Za-z0-9&' .-]/g, '').trim()).slice(0, 40);
   }
 
   // --- card ---
   if (/AMEX|AMERICAN\s*EXP/.test(U)) out.card = 'x';
-  else if (/MASTER\s*CARD|\bMC\b|\bMCRD\b/.test(U)) out.card = 'MC';
+  else if (/MASTER\s*CARD|MASTERCRD/.test(U)) out.card = 'MC'; // not a bare "MC": smudges read as that
   else if (/\bVISA\b/.test(U)) out.card = 'Visa';
   return out;
+}
+
+/* Sharpest look for the reader: the photo resized so the print is big enough (about 2700 px on the long side),
+   then each pixel compared with its neighborhood, so shadows and faded print turn into clean black on white. */
+async function prepSharp(blob, longSide = 2700) {
+  const img = await blobToImage(blob);
+  const scale = Math.min(2.5, longSide / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+  return adaptiveBW(c, g);
+}
+function adaptiveBW(c, g) {
+  const px = g.getImageData(0, 0, c.width, c.height); const d = px.data;
+  const W = c.width, H = c.height, n = W * H, Y = new Float32Array(n);
+  for (let i = 0; i < n; i++) Y[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const S = new Uint32Array((W + 1) * (H + 1)); // running sums (whole numbers, to save phone memory on big images)
+  for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) { s += Y[y * W + x] | 0; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + s; } }
+  const r = Math.max(8, Math.round(W / 30));
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(H - 1, y + r);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(W - 1, x + r);
+      const sum = S[(y1 + 1) * (W + 1) + x1 + 1] - S[y0 * (W + 1) + x1 + 1] - S[(y1 + 1) * (W + 1) + x0] + S[y0 * (W + 1) + x0];
+      const v = Y[y * W + x] < (sum / ((x1 - x0 + 1) * (y1 - y0 + 1))) * 0.85 ? 0 : 255;
+      const o = (y * W + x) * 4; d[o] = d[o + 1] = d[o + 2] = v;
+    }
+  }
+  g.putImageData(px, 0, 0);
+  return c;
 }
 
 /* ---------------- images ---------------- */
@@ -443,8 +514,10 @@ function fillPaid(chosen) {
   sel.innerHTML = `<option value="">(leave blank)</option>` + all.map((x) => `<option value="${esc(x)}">${esc(paidLabel(x))}</option>`).join('');
   sel.value = chosen || '';
 }
-async function openEdit(r, photoBlob) {
+let ocrOriginal = null; // the full-size camera photo, kept while editing so the reader gets every detail
+async function openEdit(r, photoBlob, original) {
   const isNew = !r;
+  ocrOriginal = original || null;
   r = r || { id: uid(), date: todayStr(), paidWith: state.settings.lastPaid ?? 'x', lines: [{ type: '', company: '', comments: '' }] };
   state.editing = { ...r, isNew, lines: (r.lines && r.lines.length ? r.lines : [{}]).map((l) => ({ ...l, _auto: {} })) };
   pendingPhoto = photoBlob || null;
@@ -469,7 +542,7 @@ async function openEdit(r, photoBlob) {
   $('#edit-savephoto').hidden = !url;
   if (url) $('#edit-photo').src = url;
   show('edit');
-  if (photoBlob) runOcr(photoBlob);
+  if (photoBlob) runOcr(ocrOriginal || photoBlob);
 }
 function readLines() {
   // copy what's on screen into state.editing.lines
@@ -535,6 +608,35 @@ function applyVendorDefaults(force) {
   if (d.company && (force || !l.company || l._auto.company)) { l.company = d.company; l._auto.company = true; }
   renderLines();
 }
+/* Reads the photo up to four ways and keeps the surest answer for each field.
+   Look 1: enlarged, shadows evened out, read as one block of text (best for store receipts).
+   Look 2: the same, larger still (small or faint print). Looks 3 and 4: the older ways, which suit some other receipts.
+   It stops as soon as the date, total and store are all sure. */
+async function readReceipt(worker, blob, keepGoing) {
+  const looks = [
+    async () => { await worker.setParameters({ tessedit_pageseg_mode: '6' }); return prepSharp(blob, 2700); },
+    async () => { await worker.setParameters({ tessedit_pageseg_mode: '6' }); return prepSharp(blob, 3600); },
+    async () => { await worker.setParameters({ tessedit_pageseg_mode: '3' }); return prepForOcr(blob, true, true); },
+    async () => { await worker.setParameters({ tessedit_pageseg_mode: '3' }); return prepForOcr(blob); },
+  ];
+  const texts = []; let p = null;
+  try {
+    for (let i = 0; i < looks.length; i++) {
+      if (i && !keepGoing()) return null;
+      texts.push((await worker.recognize(await looks[i]())).data.text);
+      const q = parseReceipt(texts[i]);
+      if (!p) p = q;
+      else {
+        if (!p.date && q.date) p.date = q.date;
+        if (q.totalConf > p.totalConf) { p.total = q.total; p.totalConf = q.totalConf; p.isReturn = p.isReturn || q.isReturn; }
+        if (q.vendor && (!p.vendor || (q.vendorSure && !p.vendorSure))) { p.vendor = q.vendor; p.vendorSure = q.vendorSure; }
+        if (!p.card && q.card) p.card = q.card;
+      }
+      if (p.date && p.totalConf >= 4 && p.vendorSure) break;
+    }
+  } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }).catch(() => {}); }
+  return { p, texts };
+}
 async function runOcr(blob) {
   const st = $('#ocr-status');
   st.hidden = false; st.className = 'ocr-status'; st.textContent = 'Reading the receipt on your phone… (the first time takes longer)';
@@ -546,22 +648,15 @@ async function runOcr(blob) {
       else if (m.status) st.textContent = 'Getting ready to read… ' + (m.progress ? Math.round(m.progress * 100) + '%' : '');
     });
     const editingId = state.editing && state.editing.id;
-    const texts = [(await worker.recognize(await prepForOcr(blob))).data.text];
-    let p = parseReceipt(texts[0]);
-    // Missing something? Take more looks with the photo prepared differently; earlier reads win, later ones fill gaps.
-    for (const [crop, adaptive] of [[true, true], [true, false]]) {
-      if (p.date && p.total != null && p.vendor) break;
-      if (!state.editing || state.editing.id !== editingId) return;
-      phase = 'Taking a closer look';
-      texts.push((await worker.recognize(await prepForOcr(blob, crop, adaptive))).data.text);
-      p = { ...parseReceipt(texts[texts.length - 1]), ...p };
-      if (!p.date) { const all = parseReceipt(texts.join('\n')); if (all.date) p.date = all.date; }
-    }
-    if (!state.editing || state.editing.id !== editingId) return;
+    const res = await readReceipt(worker, blob, () => { phase = 'Taking a closer look'; return !!state.editing && state.editing.id === editingId; });
+    if (!res || !state.editing || state.editing.id !== editingId) return;
+    const { p, texts } = res;
     state.editing.ocrText = texts.join('\n----\n');
     const f = $('#edit-form'); const got = [];
     const setF = (name, val, label) => { if (val == null || val === '') return; f[name].value = val; f[name].classList.add('auto'); got.push(label); };
     if (p.date) setF('date', p.date, 'date');
+    // A total that contradicts the receipt (smaller than an item or the subtotal) is left blank rather than guessed.
+    if (p.total != null && p.totalConf === 2) p.total = null;
     if (p.total != null) setF('total', p.total.toFixed(2), 'total');
     if (p.vendor) { setF('vendor', canonicalVendor(p.vendor), 'vendor'); applyVendorDefaults(false); }
     if (p.isReturn) { f.isReturn.checked = true; got.push('return'); }
@@ -570,10 +665,15 @@ async function runOcr(blob) {
       fillPaid(p.card); f.paidWith.classList.add('auto'); got.push('card');
     }
     updateSplit();
-    st.className = 'ocr-status ' + (got.length ? 'done' : 'err');
+    const unsure = [];
+    if (p.totalConf < 4) { f.total.classList.add('missing'); unsure.push('total'); }
+    if (p.vendor && !p.vendorSure) { f.vendor.classList.add('missing'); unsure.push('vendor'); }
+    st.className = 'ocr-status ' + (got.length && !unsure.length ? 'done' : 'err');
     st.textContent = got.length
-      ? `Filled in: ${got.join(', ')} (shaded blue). Check them against the photo, then pick the Type and Company if they're not right.`
-      : "Couldn't read this one. Type the details in by hand. Tip: lay the receipt flat in good light.";
+      ? `Filled in: ${got.join(', ')} (shaded blue). ` + (unsure.length
+        ? `⚠ The ${unsure.join(' and ')} ${unsure.length > 1 ? 'were' : 'was'} hard to read (outlined in orange): please ${f.total.value ? 'check' : 'type'} ${unsure.length > 1 ? 'them' : 'it'} from the photo. `
+        : 'Check them against the photo. ') + "Then pick the Type and Company if they're not right."
+      : "Couldn't read this one. Type the details in by hand. Tip: lay the receipt flat in good light, without shadows.";
   } catch (e) {
     console.error(e);
     st.className = 'ocr-status err';
@@ -641,7 +741,7 @@ async function onPhotoChosen(ev) {
   const file = ev.target.files && ev.target.files[0];
   ev.target.value = '';
   if (!file) return;
-  try { openEdit(null, await compressPhoto(file)); } catch (e) { toast(e.message); }
+  try { openEdit(null, await compressPhoto(file), file); } catch (e) { toast(e.message); }
 }
 
 /* ---------------- To Excel ---------------- */
@@ -832,7 +932,7 @@ async function init() {
   $('#edit-delete').addEventListener('click', deleteEdit);
   $('#edit-unsend').addEventListener('click', unsendEdit);
   $('#edit-rescan').addEventListener('click', async () => {
-    const blob = pendingPhoto || (state.editing?.photoId && (await getOne('photos', state.editing.photoId))?.blob);
+    const blob = ocrOriginal || pendingPhoto || (state.editing?.photoId && (await getOne('photos', state.editing.photoId))?.blob);
     if (blob) runOcr(blob);
   });
   $('#edit-savephoto').addEventListener('click', async () => {
